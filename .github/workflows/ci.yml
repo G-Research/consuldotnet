@@ -157,7 +157,14 @@ jobs:
             curl -sSL https://releases.hashicorp.com/consul/${{ matrix.consul }}/consul_${{ matrix.consul }}_${SYSTEM}_amd64.zip -o consul.zip
           fi
 
-          unzip consul.zip
+          if [[ $SYSTEM == windows ]]; then
+            # Workaround for https://github.com/actions/runner-images/issues/15504:
+            # unzip is missing from Git for Windows on recent Windows images.
+            # Windows' built-in bsdtar can extract zip archives.
+            /c/Windows/System32/tar.exe -xf consul.zip
+          else
+            unzip consul.zip
+          fi
           rm consul.zip
 
       - name: Build
