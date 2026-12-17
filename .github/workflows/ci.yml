@@ -85,8 +85,14 @@ jobs:
     strategy:
       matrix:
         consul: [1.6.10, 1.7.14, 1.8.19, 1.9.17, 1.10.12, 1.11.11, 1.12.9, 1.13.9, 1.14.11, 1.15.10, 1.16.6, 1.17.3, 1.18.2, 1.19.2, 1.20.6, 1.21.5, 1.22.7, 2.0.4, 2.1.1]
-        framework: [net462, net10.0] # Latest LTS
+        framework: [net461, net10.0] # Latest LTS
         os: [ubuntu-latest, windows-latest, macos-latest]
+        exclude:
+          # SDK 11 can't run net461 tests outside Windows (mono is no longer supported).
+          - os: ubuntu-latest
+            framework: net461
+          - os: macos-latest
+            framework: net461
         include:
 
           - framework: net11.0 # Latest stable release
@@ -123,22 +129,6 @@ jobs:
         if: ${{ env.CONSUL_LICENSE != '' || startsWith(matrix.consul, '1.7.') || startsWith(matrix.consul, '1.8.') || startsWith(matrix.consul, '1.9.') }}
         run: |
           echo "RUN_CONSUL_ENTERPRISE_TESTS=1" >> $GITHUB_ENV
-
-      - name: Set up mono (Linux)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          sudo apt install mono-complete 
-
-      - name: Set up mono (macOS)
-        if: runner.os == 'macos' && matrix.framework == 'net461'
-        run: |
-          if command -v mono > /dev/null 2>&1; then
-            echo "Mono is already installed."
-          else
-            echo "Mono not found, installing..."
-            brew install mono
-          fi
 
         # We've decided to pause using the CONSUL_LICENSE for tests because the license would need to be renewed periodically.
         # Otherwise, new builds of consul are going to fail with "license expiration date is before version build date" errors.
