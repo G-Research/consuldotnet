@@ -56,7 +56,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
-        framework: [net8.0, net9.0]
+        framework: [net10.0, net11.0]
       fail-fast: false
     runs-on: ${{ matrix.os }}
     permissions:
@@ -66,15 +66,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Setup .NET SDK v8.0.x
-        if: matrix.framework == 'net8.0'
+      - name: Setup .NET SDK v10.0.x
+        if: matrix.framework == 'net10.0'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
-          dotnet-version: 8.0.x
-      - name: Setup .NET SDK v9.0.x
+          dotnet-version: 10.0.x
+      - name: Setup .NET SDK v11.0.x
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
-          dotnet-version: 9.0.x
+          dotnet-version: 11.0.x
       - name: Build
         run: dotnet build Consul.AspNetCore.Test --configuration=Release --framework=${{ matrix.framework }}
       - name: Run tests
@@ -85,16 +85,22 @@ jobs:
     strategy:
       matrix:
         consul: [1.6.10, 1.7.14, 1.8.19, 1.9.17, 1.10.12, 1.11.11, 1.12.9, 1.13.9, 1.14.11, 1.15.10, 1.16.6, 1.17.3, 1.18.2, 1.19.2, 1.20.6, 1.21.5, 1.22.7, 2.0.4, 2.1.1]
-        framework: [net461, net8.0] # Latest LTS
+        framework: [net461, net10.0] # Latest LTS
         os: [ubuntu-latest, windows-latest, macos-latest]
+        exclude:
+          # SDK 11 can't run net461 tests outside Windows (mono is no longer supported).
+          - os: ubuntu-latest
+            framework: net461
+          - os: macos-latest
+            framework: net461
         include:
 
-          - framework: net9.0 # Latest stable release
+          - framework: net11.0 # Latest stable release
             consul: 1.20.0            
             os: ubuntu-latest
 
           - os: macos-15-intel
-            framework: net8.0
+            framework: net10.0
             consul: 1.20.0 
 
       fail-fast: false
@@ -106,14 +112,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Setup .NET SDK v8.0.x
-        if: matrix.framework == 'net8.0'
+      - name: Setup .NET SDK v10.0.x
+        if: matrix.framework == 'net10.0'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
-          dotnet-version: 8.0.x
-      - name: Setup .NET SDK v9.0.x
+          dotnet-version: 10.0.x
+      - name: Setup .NET SDK v11.0.x
         with:
-          dotnet-version: 9.0.x
+          dotnet-version: 11.0.x
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
       - name: Setup Consul Enterprise URL
         # Consul enterprise until version 1.10.0 can be run even without a valid license,
@@ -123,22 +129,6 @@ jobs:
         if: ${{ env.CONSUL_LICENSE != '' || startsWith(matrix.consul, '1.7.') || startsWith(matrix.consul, '1.8.') || startsWith(matrix.consul, '1.9.') }}
         run: |
           echo "RUN_CONSUL_ENTERPRISE_TESTS=1" >> $GITHUB_ENV
-
-      - name: Set up mono (Linux)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          sudo apt install mono-complete 
-
-      - name: Set up mono (macOS)
-        if: runner.os == 'macos'
-        run: |
-          if command -v mono > /dev/null 2>&1; then
-            echo "Mono is already installed."
-          else
-            echo "Mono not found, installing..."
-            brew install mono
-          fi
 
         # We've decided to pause using the CONSUL_LICENSE for tests because the license would need to be renewed periodically.
         # Otherwise, new builds of consul are going to fail with "license expiration date is before version build date" errors.
