@@ -106,7 +106,7 @@ jobs:
         if: github.ref == 'refs/heads/master' && steps.has-pages.outputs.has_pages == 'true'
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
         if: github.ref == 'refs/heads/master' && steps.has-pages.outputs.has_pages == 'true'
         with:
           path: ./docs/build
