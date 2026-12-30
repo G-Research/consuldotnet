@@ -258,9 +258,8 @@ namespace Consul
         private const ulong SemaphoreFlagValue = 0xe0f69a2baa414de0;
 
         private readonly AsyncLock _mutex = new AsyncLock();
-        private readonly object _heldLock = new object();
-        private bool _isheld;
-        private int _retries;
+        // The _cts of the Acquire call that holds the slot, or null if the slot is not held
+        private CancellationTokenSource _heldCts;
 
         private CancellationTokenSource _cts;
 
@@ -275,17 +274,7 @@ namespace Consul
         {
             get
             {
-                lock (_heldLock)
-                {
-                    return _isheld;
-                }
-            }
-            private set
-            {
-                lock (_heldLock)
-                {
-                    _isheld = value;
-                }
+                return Volatile.Read(ref _heldCts) != null;
             }
         }
 
@@ -431,9 +420,12 @@ namespace Consul
                             continue;
                         }
 
-                        IsHeld = true;
-                        _monitorTask = MonitorLock(LockSession);
-                        return _cts.Token;
+                        // Read the token first, since the monitor disposes of its source when it ends
+                        var cts = _cts;
+                        var token = cts.Token;
+                        Volatile.Write(ref _heldCts, cts);
+                        _monitorTask = MonitorLock(LockSession, cts);
+                        return token;
                     }
                     DisposeCancellationTokenSource();
                     throw new SemaphoreNotHeldException("Unable to acquire the semaphore with Consul");
@@ -474,7 +466,7 @@ namespace Consul
                     {
                         throw new SemaphoreNotHeldException();
                     }
-                    IsHeld = false;
+                    Volatile.Write(ref _heldCts, null);
 
                     DisposeCancellationTokenSource();
 
@@ -586,22 +578,23 @@ namespace Consul
         /// It sets IsHeld to false if we lose our slot.
         /// </summary>
         /// <param name="lockSession">The session ID to monitor</param>
-        private Task MonitorLock(string lockSession)
+        /// <param name="cts">The cancellation source of the Acquire call that started the monitor</param>
+        private Task MonitorLock(string lockSession, CancellationTokenSource cts)
         {
             return Task.Factory.StartNew(async () =>
             {
                 try
                 {
                     var opts = new QueryOptions() { Consistency = ConsistencyMode.Consistent };
-                    _retries = Opts.MonitorRetries;
-                    while (IsHeld && !_cts.Token.IsCancellationRequested)
+                    var retries = Opts.MonitorRetries;
+                    while (IsHeld && !cts.IsCancellationRequested)
                     {
                         try
                         {
                             var pairs = await _client.KV.List(Opts.Prefix, opts).ConfigureAwait(false);
                             if (pairs.Response != null)
                             {
-                                _retries = Opts.MonitorRetries;
+                                retries = Opts.MonitorRetries;
 
                                 var lockPair = FindLock(pairs.Response);
                                 var semaphoreLock = DecodeLock(lockPair);
@@ -610,9 +603,6 @@ namespace Consul
                                 // Slot is no longer held! Shut down everything.
                                 if (!semaphoreLock.Holders.ContainsKey(lockSession))
                                 {
-
-                                    IsHeld = false;
-                                    DisposeCancellationTokenSource();
                                     return;
                                 }
 
@@ -623,17 +613,15 @@ namespace Consul
                             // Failsafe in case the KV store is unavailable
                             else
                             {
-                                IsHeld = false;
-                                DisposeCancellationTokenSource();
                                 return;
                             }
                         }
                         catch (ConsulRequestException)
                         {
-                            if (_retries > 0)
+                            if (retries > 0)
                             {
-                                await Task.Delay(Opts.MonitorRetryTime, _cts.Token).ConfigureAwait(false);
-                                _retries--;
+                                await Task.Delay(Opts.MonitorRetryTime, cts.Token).ConfigureAwait(false);
+                                retries--;
                                 opts.WaitIndex = 0;
                                 continue;
                             }
@@ -651,7 +639,9 @@ namespace Consul
                 }
                 finally
                 {
-                    IsHeld = false;
+                    // Leave the state alone if a later Acquire already holds the slot
+                    Interlocked.CompareExchange(ref _heldCts, null, cts);
+                    DisposeCancellationTokenSource(cts);
                 }
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
         }
@@ -767,12 +757,14 @@ namespace Consul
 
         private void DisposeCancellationTokenSource()
         {
-            // Make a copy of the reference to the CancellationTokenSource in case it gets removed before we finish.
-            // It's okay to cancel and dispose of them twice, it doesn't cause exceptions.
-            var cts = _cts;
-            if (cts != null)
+            DisposeCancellationTokenSource(_cts);
+        }
+
+        private void DisposeCancellationTokenSource(CancellationTokenSource cts)
+        {
+            // Only the caller that removes the CancellationTokenSource from _cts cancels and disposes of it.
+            if (cts != null && Interlocked.CompareExchange(ref _cts, null, cts) == cts)
             {
-                Interlocked.CompareExchange(ref _cts, null, cts);
                 cts.Cancel();
                 cts.Dispose();
             }
