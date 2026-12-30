@@ -334,6 +334,44 @@ namespace Consul.Test
         }
 
         [SkippableFact]
+        public async Task Role_UpdateKeepsTemplatedPolicies()
+        {
+            var cutOffVersion = SemanticVersion.Parse("1.17.0");
+            Skip.If(AgentVersion < cutOffVersion, $"Current version is {AgentVersion}, but Templated Policies are only supported from Consul {cutOffVersion}");
+            Skip.If(string.IsNullOrEmpty(TestHelper.MasterToken));
+
+            var roleEntry = new RoleEntry
+            {
+                Name = "APITestingTemplatedPolicyRole",
+                TemplatedPolicies = new[]
+                {
+                    new TemplatedPolicy
+                    {
+                        TemplateName = "builtin/service",
+                        TemplateVariables = new ACLTemplatedPolicyVariables { Name = "web" },
+                        Datacenters = new[] { "dc1" }
+                    },
+                    new TemplatedPolicy { TemplateName = "builtin/dns" }
+                }
+            };
+            var created = await _client.Role.Create(roleEntry);
+
+            var read = await _client.Role.Read(created.Response.ID);
+            read.Response.Description = "Updated description";
+            await _client.Role.Update(read.Response);
+
+            var updated = await _client.Role.Read(created.Response.ID);
+            Assert.Equal("Updated description", updated.Response.Description);
+            Assert.Equal(2, updated.Response.TemplatedPolicies.Length);
+            var service = Assert.Single(updated.Response.TemplatedPolicies, p => p.TemplateName == "builtin/service");
+            Assert.Equal("web", service.TemplateVariables.Name);
+            Assert.Equal(new[] { "dc1" }, service.Datacenters);
+            Assert.Single(updated.Response.TemplatedPolicies, p => p.TemplateName == "builtin/dns");
+
+            await _client.Role.Delete(created.Response.ID);
+        }
+
+        [SkippableFact]
         public async Task Role_Create_WithNodeIdentitiesReadByNameDelete()
         {
             var cutOffVersion = SemanticVersion.Parse("1.18.0");
