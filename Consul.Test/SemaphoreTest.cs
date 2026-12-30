@@ -350,9 +350,7 @@ namespace Consul.Test
                 }
                 Assert.False(semaphore.IsHeld);
 
-                var release = semaphore.Release();
-                Assert.Same(release, await Task.WhenAny(release, Task.Delay(TimeSpan.FromSeconds(DefaultSessionTTLSeconds))));
-                await Assert.ThrowsAsync<SemaphoreNotHeldException>(() => release);
+                await Assert.ThrowsAsync<SemaphoreNotHeldException>(() => TimeoutUtils.WithTimeout(semaphore.Release()));
                 Assert.True(token.IsCancellationRequested);
             }
             finally
