@@ -42,6 +42,8 @@ namespace Consul
         public ServiceIdentity[] ServiceIdentities { get; set; }
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public NodeIdentity[] NodeIdentities { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public TemplatedPolicy[] TemplatedPolicies { get; set; }
         public bool Local { get; set; }
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public string AuthMethod { get; set; }
