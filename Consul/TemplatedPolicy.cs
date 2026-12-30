@@ -25,8 +25,6 @@ namespace Consul
     /// </summary>
     public class TemplatedPolicy
     {
-        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
-        public string TemplateID { get; set; }
         public string TemplateName { get; set; }
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public ACLTemplatedPolicyVariables TemplateVariables { get; set; }

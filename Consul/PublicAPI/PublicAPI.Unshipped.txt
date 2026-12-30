@@ -84,8 +84,6 @@ Consul.TokenEntry.TemplatedPolicies.get -> Consul.TemplatedPolicy[]
 Consul.TokenEntry.TemplatedPolicies.set -> void
 Consul.TemplatedPolicy.Datacenters.get -> string[]
 Consul.TemplatedPolicy.Datacenters.set -> void
-Consul.TemplatedPolicy.TemplateID.get -> string
-Consul.TemplatedPolicy.TemplateID.set -> void
 Consul.TemplatedPolicy.TemplateName.get -> string
 Consul.TemplatedPolicy.TemplateName.set -> void
 Consul.TemplatedPolicy.TemplateVariables.get -> Consul.ACLTemplatedPolicyVariables
