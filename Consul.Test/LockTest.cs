@@ -20,6 +20,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
@@ -517,6 +521,142 @@ namespace Consul.Test
                 {
                     // Exception expected if above checks all pass
                 }
+            }
+        }
+
+        [Fact]
+        public async Task Lock_AcquireRightAfterRelease()
+        {
+            var session = (await _client.Session.Create(new SessionEntry { TTL = TimeSpan.FromSeconds(60) })).Response;
+            try
+            {
+                var lockKey = _client.CreateLock(new LockOptions("test/lock/acquirerightafterrelease") { Session = session });
+
+                for (var i = 0; i < 20; i++)
+                {
+                    var token = await lockKey.Acquire();
+
+                    // Give the monitor of the previous round time to finish
+                    await Task.Delay(20);
+
+                    Assert.True(lockKey.IsHeld);
+                    Assert.False(token.IsCancellationRequested);
+
+                    await lockKey.Release();
+                }
+            }
+            finally
+            {
+                await _client.Session.Destroy(session);
+            }
+        }
+
+        [Fact]
+        public async Task Lock_SessionLostAfterCancelledAcquire()
+        {
+            var session = (await _client.Session.Create(new SessionEntry { TTL = TimeSpan.FromSeconds(60) })).Response;
+            var lockKey = _client.CreateLock(new LockOptions("test/lock/sessionlostaftercancelledacquire") { Session = session });
+
+            await lockKey.Acquire();
+
+            // Does not return before the monitor of the held lock ends
+            var cancelledAcquire = lockKey.Acquire(new CancellationToken(true));
+            await _client.Session.Destroy(session);
+
+            await Assert.ThrowsAnyAsync<Exception>(() => cancelledAcquire);
+            Assert.False(lockKey.IsHeld);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Lock_CancelledRightAfterKeyIsTaken(bool useAcquireLock)
+        {
+            using (var cts = new CancellationTokenSource())
+            using (var httpClient = new HttpClient(new CancelAfterAcquireHandler(cts)))
+            {
+                httpClient.Timeout = TimeSpan.FromMinutes(15);
+                httpClient.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                httpClient.DefaultRequestHeaders.Add("X-Consul-Token", TestHelper.MasterToken);
+
+                var config = new ConsulClientConfiguration
+                {
+                    Address = TestHelper.HttpUri,
+                    // Keeps the monitor from waiting for minutes if it starts a blocking query before the cancellation
+                    WaitTime = TimeSpan.FromSeconds(1)
+                };
+
+#pragma warning disable CS0618 // Type or member is obsolete
+                using (var client = new ConsulClient(config, httpClient))
+#pragma warning restore CS0618 // Type or member is obsolete
+                {
+                    var session = (await _client.Session.Create(new SessionEntry { TTL = TimeSpan.FromSeconds(60) })).Response;
+                    var opts = new LockOptions($"test/lock/cancelledrightafterkeyistaken/{useAcquireLock}") { Session = session };
+                    try
+                    {
+                        var lockKey = client.CreateLock(opts);
+
+                        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                            useAcquireLock ? (Task)client.AcquireLock(opts, cts.Token) : lockKey.Acquire(cts.Token));
+
+                        Assert.True(cts.IsCancellationRequested);
+                        Assert.False(lockKey.IsHeld);
+                        Assert.Equal(session, (await _client.KV.Get(opts.Key)).Response.Session);
+                    }
+                    finally
+                    {
+                        // Delete the key first, so that destroying the session starts no lock delay
+                        await _client.KV.Delete(opts.Key);
+                        await _client.Session.Destroy(session);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Cancels once the response to the request that takes the key has been received
+        /// </summary>
+        private class CancelAfterAcquireHandler : DelegatingHandler
+        {
+            private readonly CancellationTokenSource _cts;
+
+            public CancelAfterAcquireHandler(CancellationTokenSource cts) : base(new HttpClientHandler())
+            {
+                _cts = cts;
+            }
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                var response = await base.SendAsync(request, cancellationToken);
+                if (request.RequestUri.Query.Contains("acquire="))
+                {
+                    response.Content = new CancelAfterReadContent(response.Content, _cts);
+                }
+                return response;
+            }
+        }
+
+        private class CancelAfterReadContent : HttpContent
+        {
+            private readonly HttpContent _inner;
+            private readonly CancellationTokenSource _cts;
+
+            public CancelAfterReadContent(HttpContent inner, CancellationTokenSource cts)
+            {
+                _inner = inner;
+                _cts = cts;
+            }
+
+            protected override async Task SerializeToStreamAsync(Stream stream, TransportContext context)
+            {
+                await _inner.CopyToAsync(stream);
+                _cts.Cancel();
+            }
+
+            protected override bool TryComputeLength(out long length)
+            {
+                length = 0;
+                return false;
             }
         }
 

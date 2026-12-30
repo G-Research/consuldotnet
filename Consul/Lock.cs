@@ -166,7 +166,8 @@ namespace Consul
         private const ulong LockFlagValue = 0x2ddccbc058a50c18;
 
         private readonly AsyncLock _mutex = new AsyncLock();
-        private bool _isheld;
+        // The _cts of the Acquire call that holds the lock, or null if the lock is not held
+        private CancellationTokenSource _heldCts;
         private int _retries;
 
         private CancellationTokenSource _cts;
@@ -186,11 +187,7 @@ namespace Consul
         {
             get
             {
-                return _isheld;
-            }
-            private set
-            {
-                _isheld = value;
+                return _heldCts != null;
             }
         }
 
@@ -222,6 +219,18 @@ namespace Consul
         /// </summary>
         /// <param name="ct">The cancellation token to cancel lock acquisition</param>
         public async Task<CancellationToken> Acquire(CancellationToken ct)
+        {
+            var lockToken = await AcquireAndMonitor(ct).ConfigureAwait(false);
+
+            // If ct was cancelled just after the key was taken, the monitor has been stopped and the lock is not held
+            if (lockToken.IsCancellationRequested)
+            {
+                ct.ThrowIfCancellationRequested();
+            }
+            return lockToken;
+        }
+
+        private async Task<CancellationToken> AcquireAndMonitor(CancellationToken ct)
         {
             try
             {
@@ -293,7 +302,7 @@ namespace Consul
                                 {
                                     return _cts.Token;
                                 }
-                                IsHeld = true;
+                                _heldCts = _cts;
                                 _monitorTask = MonitorLock();
                                 return _cts.Token;
                             }
@@ -313,7 +322,7 @@ namespace Consul
                         // KV acquisition succeeded, so the session now holds the lock
                         if (locked)
                         {
-                            IsHeld = true;
+                            _heldCts = _cts;
                             _monitorTask = MonitorLock();
                             return _cts.Token;
                         }
@@ -392,7 +401,7 @@ namespace Consul
                     {
                         throw new LockNotHeldException();
                     }
-                    IsHeld = false;
+                    _heldCts = null;
 
                     DisposeCancellationTokenSource();
 
@@ -457,12 +466,14 @@ namespace Consul
 
         private void DisposeCancellationTokenSource()
         {
-            // Make a copy of the reference to the CancellationTokenSource in case it gets removed before we finish.
-            // It's okay to cancel and dispose of them twice, it doesn't cause exceptions.
-            var cts = _cts;
-            if (cts != null)
+            DisposeCancellationTokenSource(_cts);
+        }
+
+        private void DisposeCancellationTokenSource(CancellationTokenSource cts)
+        {
+            // Only the caller that removes the CancellationTokenSource from _cts cancels and disposes of it.
+            if (cts != null && Interlocked.CompareExchange(ref _cts, null, cts) == cts)
             {
-                Interlocked.CompareExchange(ref _cts, null, cts);
                 cts.Cancel();
                 cts.Dispose();
             }
@@ -473,15 +484,15 @@ namespace Consul
         /// </summary>
         private Task MonitorLock()
         {
+            // Copy a reference to _cts since we could end up destroying it, or a later Acquire could replace it, before the task ends
+            var cts = _cts;
             return Task.Factory.StartNew(async () =>
             {
-                // Copy a reference to _cts since we could end up destroying it before this method returns
-                var cts = _cts;
                 try
                 {
                     var opts = new QueryOptions() { Consistency = ConsistencyMode.Consistent };
                     _retries = Opts.MonitorRetries;
-                    while (IsHeld && !cts.Token.IsCancellationRequested)
+                    while (IsHeld && !cts.IsCancellationRequested)
                     {
                         try
                         {
@@ -494,8 +505,6 @@ namespace Consul
                                 // Lock is no longer held! Shut down everything.
                                 if (pair.Response.Session != LockSession)
                                 {
-                                    IsHeld = false;
-                                    DisposeCancellationTokenSource();
                                     return;
                                 }
 
@@ -506,8 +515,6 @@ namespace Consul
                             else
                             {
                                 // Failsafe in case the KV store is unavailable
-                                IsHeld = false;
-                                DisposeCancellationTokenSource();
                                 return;
                             }
                         }
@@ -534,8 +541,9 @@ namespace Consul
                 }
                 finally
                 {
-                    IsHeld = false;
-                    DisposeCancellationTokenSource();
+                    // Leave the state alone if a later Acquire already holds the lock
+                    Interlocked.CompareExchange(ref _heldCts, null, cts);
+                    DisposeCancellationTokenSource(cts);
                 }
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
         }
