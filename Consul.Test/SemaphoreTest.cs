@@ -331,6 +331,62 @@ namespace Consul.Test
         }
 
         [Fact]
+        public async Task Semaphore_ReleaseAfterMonitorFailed()
+        {
+            const string keyName = "test/semaphore/releaseaftermonitorfailed";
+
+            var semaphore = _client.Semaphore(keyName, 1);
+            var token = await semaphore.Acquire(CancellationToken.None);
+            Assert.True(semaphore.IsHeld);
+
+            try
+            {
+                // The monitor cannot read this value, so it ends with an exception
+                await _client.KV.Put(new KVPair(keyName + "/.lock") { Flags = 0xe0f69a2baa414de0, Value = new byte[] { 1, 2, 3 } });
+
+                for (var i = 0; i < 100 && semaphore.IsHeld; i++)
+                {
+                    await Task.Delay(100);
+                }
+                Assert.False(semaphore.IsHeld);
+
+                await Assert.ThrowsAsync<SemaphoreNotHeldException>(() => TimeoutUtils.WithTimeout(semaphore.Release()));
+                Assert.True(token.IsCancellationRequested);
+            }
+            finally
+            {
+                await _client.KV.DeleteTree(keyName);
+            }
+        }
+
+        [Fact]
+        public async Task Semaphore_AcquireRightAfterRelease()
+        {
+            var session = (await _client.Session.Create(new SessionEntry { TTL = TimeSpan.FromSeconds(60) })).Response;
+            try
+            {
+                var semaphore = _client.Semaphore(new SemaphoreOptions("test/semaphore/acquirerightafterrelease", 1) { Session = session });
+
+                for (var i = 0; i < 20; i++)
+                {
+                    var token = await semaphore.Acquire();
+
+                    // Give the monitor of the previous round time to finish
+                    await Task.Delay(20);
+
+                    Assert.True(semaphore.IsHeld);
+                    Assert.False(token.IsCancellationRequested);
+
+                    await semaphore.Release();
+                }
+            }
+            finally
+            {
+                await _client.Session.Destroy(session);
+            }
+        }
+
+        [Fact]
         public async Task Semaphore_Conflict()
         {
             const string keyName = "test/semaphore/conflict";
